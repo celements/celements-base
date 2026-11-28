@@ -11,12 +11,11 @@ import org.xwiki.model.reference.DocumentReference;
 import org.xwiki.model.reference.WikiReference;
 
 import com.celements.model.classes.fields.ClassField;
-import com.google.common.collect.ImmutableList;
 
 @ComponentRole
 public interface ClassDefinition extends ClassIdentity {
 
-  ImmutableList<String> LANG_FIELD_NAMES = ImmutableList.of("lang", "language");
+  List<String> LANG_FIELD_NAMES = List.of("lang", "language");
 
   String CFG_SRC_KEY = "celements.classdefinition.blacklist";
 
@@ -27,17 +26,17 @@ public interface ClassDefinition extends ClassIdentity {
   String getName();
 
   /**
-   * @deprecated instead use {{@link #getClassReference()}
-   * @return the document reference on which the class is defined, using current wiki
+   * @deprecated instead use {@link #getLocalClassRef()}
+   * @return the document reference on which the class is defined, using the current wiki
    */
   @Deprecated
   @NotNull
   DocumentReference getClassRef();
 
   /**
-   * @deprecated instead use {{@link #getClassReference()}
-   * @param wikiRef
-   * @return the document reference on which the class is defined, using given wiki
+   * @deprecated instead use {@link #getLocalClassRef()}{@code .getDocRef(wikiRef)}
+   * @param wikiRef the wiki for the returned document reference
+   * @return the document reference on which the class is defined, using the given wiki
    */
   @Deprecated
   @NotNull

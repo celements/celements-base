@@ -84,6 +84,17 @@ public class XWikiAttachment implements Cloneable {
 
   private boolean isMetaDataDirty = false;
 
+  public static XWikiAttachment from(XWikiDocument doc, CelAttachment catt) {
+    XWikiAttachment xatt = new XWikiAttachment(doc, catt.getFilename());
+    xatt.setFilesize(catt.getFilesize());
+    xatt.setAuthor(catt.getAuthor());
+    xatt.setVersion(catt.getVersion());
+    xatt.setComment(catt.getComment());
+    xatt.setDate(Optional.ofNullable(catt.getDate()).map(Date::from).orElse(null));
+    xatt.setMetaDataDirty(false);
+    return xatt;
+  }
+
   public XWikiAttachment(XWikiDocument doc, String filename) {
     this();
     setDoc(doc);

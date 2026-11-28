@@ -1,7 +1,9 @@
 package com.celements.store;
 
+import java.util.Date;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -18,10 +20,12 @@ import org.xwiki.query.QueryManager;
 
 import com.celements.configuration.CelementsAllPropertiesConfigurationSource;
 import com.celements.model.metadata.DocumentMetaData;
+import com.celements.wiki.exception.WikiMissingException;
 import com.google.common.base.Suppliers;
 import com.xpn.xwiki.XWikiContext;
 import com.xpn.xwiki.XWikiException;
 import com.xpn.xwiki.doc.XWikiDocument;
+import com.xpn.xwiki.doc.CelDocument;
 import com.xpn.xwiki.doc.XWikiLink;
 import com.xpn.xwiki.doc.XWikiLock;
 import com.xpn.xwiki.objects.classes.BaseClass;
@@ -86,6 +90,12 @@ public abstract class DelegateStore implements XWikiStoreInterface, MetaDataStor
   }
 
   @Override
+  public Optional<CelDocument> loadCelDocument(DocumentReference docRef, String language)
+      throws XWikiException {
+    return getBackingStore().loadCelDocument(docRef, language);
+  }
+
+  @Override
   public void deleteXWikiDoc(XWikiDocument doc, XWikiContext context) throws XWikiException {
     getBackingStore().deleteXWikiDoc(doc, context);
   }
@@ -93,6 +103,16 @@ public abstract class DelegateStore implements XWikiStoreInterface, MetaDataStor
   @Override
   public boolean exists(XWikiDocument doc, XWikiContext context) throws XWikiException {
     return getBackingStore().exists(doc, context);
+  }
+
+  @Override
+  public boolean isWikiEmpty(WikiReference wikiRef) throws WikiMissingException, XWikiException {
+    return getBackingStore().isWikiEmpty(wikiRef);
+  }
+
+  @Override
+  public void initWiki(WikiReference wikiRef) throws XWikiException {
+    getBackingStore().initWiki(wikiRef);
   }
 
   @Override
@@ -287,6 +307,11 @@ public abstract class DelegateStore implements XWikiStoreInterface, MetaDataStor
   public void saveLock(XWikiLock lock, XWikiContext context, boolean bTransaction)
       throws XWikiException {
     getBackingStore().saveLock(lock, context, bTransaction);
+  }
+
+  @Override
+  public boolean tryLock(XWikiLock lock, Date expiredBefore) throws XWikiException {
+    return getBackingStore().tryLock(lock, expiredBefore);
   }
 
   @Override

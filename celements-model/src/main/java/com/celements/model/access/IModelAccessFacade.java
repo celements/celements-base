@@ -25,15 +25,17 @@ import com.celements.model.object.xwiki.XWikiObjectEditor;
 import com.celements.model.object.xwiki.XWikiObjectFetcher;
 import com.celements.model.util.ClassFieldValue;
 import com.celements.rights.access.exceptions.NoAccessRightsException;
+import com.xpn.xwiki.XWikiConstant;
 import com.xpn.xwiki.api.Document;
 import com.xpn.xwiki.doc.XWikiAttachment;
 import com.xpn.xwiki.doc.XWikiDocument;
+import com.xpn.xwiki.doc.CelDocument;
 import com.xpn.xwiki.objects.BaseObject;
 
 @ComponentRole
 public interface IModelAccessFacade {
 
-  String DEFAULT_LANG = "";
+  String DEFAULT_LANG = XWikiConstant.DEFAULT_LANG;
 
   @NotNull
   XWikiDocument getDocument(@NotNull DocumentReference docRef)
@@ -49,21 +51,12 @@ public interface IModelAccessFacade {
   @NotNull
   Optional<XWikiDocument> getDocumentOpt(@NotNull DocumentReference docRef, @Nullable String lang);
 
-  /**
-   * CAUTION: never ever change anything on the returned XWikiDocument, because it is the object in
-   * cache. Thus the same object will be returned for the following requests. If you change this
-   * object, concurrent request might get a partially modified object, or worse, if an error occurs
-   * during the save (or no save call happens), the cached object will not reflect the actual
-   * document at all.
-   *
-   * @param docRef
-   * @param lang
-   * @return an xwiki document for readonly usage
-   * @throws DocumentNotExistsException
-   */
   @NotNull
-  XWikiDocument getDocumentReadOnly(@NotNull DocumentReference docRef, @Nullable String lang)
-      throws DocumentNotExistsException;
+  Optional<CelDocument> getCelDocument(@NotNull DocumentReference docRef);
+
+  @NotNull
+  Optional<CelDocument> getCelDocument(@NotNull DocumentReference docRef,
+      @Nullable String lang);
 
   @NotNull
   XWikiDocument createDocument(@NotNull DocumentReference docRef)
@@ -140,6 +133,9 @@ public interface IModelAccessFacade {
 
   @NotNull
   Stream<XWikiDocument> streamParents(@NotNull XWikiDocument doc);
+
+  @NotNull
+  Stream<CelDocument> streamParents(@NotNull CelDocument doc);
 
   /**
    * @deprecated instead use {@link XWikiObjectFetcher}
@@ -436,14 +432,14 @@ public interface IModelAccessFacade {
 
   /**
    * @deprecated instead use {@link #getDocument(DocumentReference)} with
-   *             {@link XWikiObjectFetcher#fetchField(ClassField)}
+   *             {@link XWikiObjectFetcher#streamFields()}
    */
   @Deprecated
   Object getProperty(DocumentReference docRef, DocumentReference classRef, String name)
       throws DocumentNotExistsException;
 
   /**
-   * @deprecated instead use {@link XWikiObjectFetcher#fetchField(ClassField)}
+   * @deprecated instead use {@link XWikiObjectFetcher#streamFields()}
    */
   @Deprecated
   Object getProperty(XWikiDocument doc, DocumentReference classRef, String name);
@@ -458,7 +454,7 @@ public interface IModelAccessFacade {
 
   /**
    * @deprecated instead use {@link #getDocument(DocumentReference)} with
-   *             {@link XWikiObjectFetcher#fetchField(ClassField)}
+   *             {@link XWikiObjectFetcher#streamFields()}
    */
   @Nullable
   @Deprecated
@@ -466,7 +462,7 @@ public interface IModelAccessFacade {
       throws DocumentNotExistsException;
 
   /**
-   * @deprecated instead use {@link XWikiObjectFetcher#fetchField(ClassField)}
+   * @deprecated instead use {@link XWikiObjectFetcher#streamFields()}
    */
   @Nullable
   @Deprecated
@@ -481,7 +477,7 @@ public interface IModelAccessFacade {
       @NotNull ClassField<T> field);
 
   /**
-   * @deprecated instead use {@link XWikiObjectFetcher#fetchField(ClassField)}
+   * @deprecated instead use {@link XWikiObjectFetcher#streamFields()}
    */
   @NotNull
   @Deprecated
@@ -490,7 +486,7 @@ public interface IModelAccessFacade {
 
   /**
    * @deprecated instead use {@link #getDocument(DocumentReference)} with
-   *             {@link XWikiObjectFetcher#fetchField(ClassField)}
+   *             {@link XWikiObjectFetcher#streamFields()}
    */
   @NotNull
   @Deprecated
@@ -498,7 +494,7 @@ public interface IModelAccessFacade {
       @NotNull ClassField<T> field) throws DocumentNotExistsException;
 
   /**
-   * @deprecated instead use {@link XWikiObjectFetcher#fetchField(ClassField)}
+   * @deprecated instead use {@link XWikiObjectFetcher#streamFields()}
    */
   @NotNull
   @Deprecated
@@ -507,7 +503,7 @@ public interface IModelAccessFacade {
 
   /**
    * @deprecated instead use {@link #getDocument(DocumentReference)} with
-   *             {@link XWikiObjectFetcher#fetchField(ClassField)}
+   *             {@link XWikiObjectFetcher#streamFields()}
    */
   @NotNull
   @Deprecated
@@ -515,7 +511,7 @@ public interface IModelAccessFacade {
       @NotNull ClassField<T> field, T ignoreValue) throws DocumentNotExistsException;
 
   /**
-   * @deprecated instead use {@link XWikiObjectFetcher#fetchField(ClassField)}
+   * @deprecated instead use {@link XWikiObjectFetcher#streamFields()}
    */
   @NotNull
   @Deprecated

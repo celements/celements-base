@@ -33,18 +33,13 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
+
+import javax.inject.Inject;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.xwiki.cache.Cache;
-import org.xwiki.cache.CacheException;
-import org.xwiki.cache.CacheManager;
-import org.xwiki.cache.config.CacheConfiguration;
-import org.xwiki.cache.eviction.EntryEvictionConfiguration;
-import org.xwiki.cache.eviction.LRUEvictionConfiguration;
-import org.xwiki.component.annotation.Component;
-import org.xwiki.component.annotation.Requirement;
-import org.xwiki.component.manager.ComponentLookupException;
+import org.springframework.stereotype.Component;
 import org.xwiki.model.reference.DocumentReference;
 import org.xwiki.model.reference.EntityReference;
 import org.xwiki.model.reference.SpaceReference;
@@ -60,19 +55,20 @@ import com.celements.model.metadata.ImmutableDocumentMetaData;
 import com.celements.model.reference.RefBuilder;
 import com.celements.model.util.ModelUtils;
 import com.google.common.base.Strings;
+import com.google.common.base.Suppliers;
+import com.google.common.cache.Cache;
+import com.google.common.cache.CacheBuilder;
 import com.xpn.xwiki.XWikiContext;
 import com.xpn.xwiki.XWikiException;
+import com.xpn.xwiki.doc.CelDocument;
 import com.xpn.xwiki.doc.XWikiDocument;
 import com.xpn.xwiki.store.XWikiCacheStoreInterface;
 import com.xpn.xwiki.store.XWikiStoreInterface;
 
 /**
- * A proxy store implementation that caches Documents when they are first fetched and subsequently
- * return them from a
- * cache. It delegates all write and search operations to an underlying store without doing any
- * caching on them.
- *
- * @version $Id$
+ * A {@link DelegateStore} implementation that caches Documents when they are first fetched and
+ * subsequently return them from a cache. It delegates all write and search operations to an
+ * underlying store without doing any caching on them.
  */
 @Component(DocumentCacheStore.COMPONENT_NAME)
 public class DocumentCacheStore extends DelegateStore implements XWikiCacheStoreInterface {
@@ -86,69 +82,37 @@ public class DocumentCacheStore extends DelegateStore implements XWikiCacheStore
   public static final String PARAM_DOC_CACHE_CAPACITY = PARAM_PREFIX + ".capacityDoc";
   public static final String PARAM_EXIST_CACHE_CAPACITY = PARAM_PREFIX + ".capacityExists";
 
-  @Requirement
-  private CacheManager cacheManager;
-
-  @Requirement
-  private XWikiDocumentCreator docCreator;
-
-  @Requirement
-  private ModelContext modelContext;
-
-  @Requirement
-  private ModelUtils modelUtils;
-
-  /**
-   * CAUTION: Lazy initialized of cache thus volatile is needed.
-   */
-  private volatile Cache<XWikiDocument> docCache;
-
-  /**
-   * CAUTION: Lazy initialized of cache thus volatile is needed.
-   */
-  private volatile Cache<Boolean> existCache;
-
+  private final XWikiDocumentCreator docCreator;
+  private final ModelContext modelContext;
+  private final ModelUtils modelUtils;
+  private final Supplier<Cache<String, CelDocument>> docCache = Suppliers
+      .memoize(() -> buildCache(CelDocument.class, getDocCacheCapacity()));
+  private final Supplier<Cache<String, Boolean>> existCache = Suppliers
+      .memoize(() -> buildCache(Boolean.class, getExistCacheCapacity()));
   private final ConcurrentMap<String, DocumentLoader> documentLoaderMap = new ConcurrentHashMap<>();
+
+  @Inject
+  public DocumentCacheStore(
+      XWikiDocumentCreator docCreator,
+      ModelContext modelContext,
+      ModelUtils modelUtils) {
+    this.docCreator = docCreator;
+    this.modelContext = modelContext;
+    this.modelUtils = modelUtils;
+  }
 
   @Override
   protected String getName() {
     return COMPONENT_NAME;
   }
 
-  // SonarLint Rule squid:S3064 - Assignment of lazy-initialized members should be
-  // the last step with double-checked locking
-  void initalize() {
-    try {
-      if (this.docCache == null) {
-        synchronized (this) {
-          if (this.docCache == null) {
-            this.docCache = newDocCache();
-          }
-        }
-      }
-      if (this.existCache == null) {
-        synchronized (this) {
-          if (this.existCache == null) {
-            this.existCache = newExistCache();
-          }
-        }
-      }
-    } catch (CacheException | ComponentLookupException exc) {
-      throw new IllegalStateException("FATAL: Failed to initialize document cache.", exc);
-    }
-  }
-
-  private Cache<Boolean> newExistCache() throws CacheException, ComponentLookupException {
-    CacheConfiguration config = new CacheConfiguration();
-    config.setConfigurationId("xwiki.store.pageexistcache");
-    LRUEvictionConfiguration lru = new LRUEvictionConfiguration();
-    lru.setMaxEntries(getExistCacheCapacity());
-    config.put(EntryEvictionConfiguration.CONFIGURATIONID, lru);
-    return cacheManager.getCacheFactory().newCache(config);
+  private static <T> Cache<String, T> buildCache(Class<T> type, int capacity) {
+    LOGGER.info("buildCache - typ '{}', capacity '{}'", type.getSimpleName(), capacity);
+    return CacheBuilder.newBuilder().maximumSize(capacity).recordStats().build();
   }
 
   private int getExistCacheCapacity() {
-    int existCacheCapacity = cfgSrc.getProperty(PARAM_DOC_CACHE_CAPACITY, 10000);
+    int existCacheCapacity = cfgSrc.getProperty(PARAM_EXIST_CACHE_CAPACITY, 10000);
     int docCacheCapacity = getDocCacheCapacity();
     if (existCacheCapacity < docCacheCapacity) {
       LOGGER.warn("WARNING: document exists cache capacity is smaller configured than docCache "
@@ -157,15 +121,6 @@ public class DocumentCacheStore extends DelegateStore implements XWikiCacheStore
       existCacheCapacity = docCacheCapacity;
     }
     return existCacheCapacity;
-  }
-
-  private Cache<XWikiDocument> newDocCache() throws CacheException, ComponentLookupException {
-    CacheConfiguration config = new CacheConfiguration();
-    config.setConfigurationId("xwiki.store.pagecache");
-    LRUEvictionConfiguration lru = new LRUEvictionConfiguration();
-    lru.setMaxEntries(getDocCacheCapacity());
-    config.put(EntryEvictionConfiguration.CONFIGURATIONID, lru);
-    return cacheManager.getCacheFactory().newCache(config);
   }
 
   private int getDocCacheCapacity() {
@@ -204,29 +159,21 @@ public class DocumentCacheStore extends DelegateStore implements XWikiCacheStore
 
   @Override
   public synchronized void flushCache() {
-    LOGGER.warn("flushCache may lead to serious memory visibility problems.");
-    if (this.docCache != null) {
-      this.docCache.dispose();
-      this.docCache = null;
-    }
-    if (this.existCache != null) {
-      this.existCache.dispose();
-      this.existCache = null;
-    }
+    getDocCache().invalidateAll();
+    getExistCache().invalidateAll();
   }
 
   String getKey(DocumentReference docRef) {
-    return modelUtils.serializeRef(RefBuilder.from(docRef)
-        .with(modelUtils.normalizeWikiRef(modelContext.getWikiRef()))
-        .build(DocumentReference.class));
+    return modelUtils.serializeRef(withWiki(docRef,
+        modelUtils.normalizeWikiRef(docRef.getWikiReference())));
   }
 
   String getKeyWithLang(DocumentReference docRef, String language) {
-    if (Strings.isNullOrEmpty(language)) {
-      return getKey(docRef);
-    } else {
-      return getKey(docRef) + ":" + language;
-    }
+    return getKeyWithLang(getKey(docRef), language);
+  }
+
+  private static String getKeyWithLang(String key, String language) {
+    return Strings.isNullOrEmpty(language) ? key : key + ":" + language;
   }
 
   String getKeyWithLang(XWikiDocument doc) {
@@ -241,13 +188,13 @@ public class DocumentCacheStore extends DelegateStore implements XWikiCacheStore
     DocumentLoader docLoader = documentLoaderMap.get(key);
     if (docLoader == null) {
       LOGGER.debug("create document loader for '{}' in thread '{}'", key,
-          Thread.currentThread().getId());
+          Thread.currentThread().threadId());
       docLoader = new DocumentLoader(key);
       DocumentLoader setDocLoader = documentLoaderMap.putIfAbsent(key, docLoader);
       if (setDocLoader != null) {
         docLoader = setDocLoader;
         LOGGER.info("replace with existing from map for key '{}' in thread '{}'", key,
-            Thread.currentThread().getId());
+            Thread.currentThread().threadId());
       }
     }
     return docLoader;
@@ -296,7 +243,7 @@ public class DocumentCacheStore extends DelegateStore implements XWikiCacheStore
     if (docLoader != null) {
       invalidState = docLoader.invalidate();
     }
-    XWikiDocument oldCachedDoc = null;
+    CelDocument oldCachedDoc = null;
     if (getDocCache() != null) {
       oldCachedDoc = getDocFromCache(key);
       if (oldCachedDoc != null) {
@@ -313,56 +260,60 @@ public class DocumentCacheStore extends DelegateStore implements XWikiCacheStore
   }
 
   public synchronized void clearCache() {
-    getDocCache().removeAll();
-    getExistCache().removeAll();
+    getDocCache().invalidateAll();
+    getExistCache().invalidateAll();
     LOGGER.warn("cleared doc cache", new RuntimeException());
   }
 
   @Override
   public XWikiDocument loadXWikiDoc(final XWikiDocument doc, final XWikiContext context)
       throws XWikiException {
-    return loadXWikiDocInternal(doc, context);
+    return loadCelDocument(doc.getDocumentReference(), doc.getLanguage())
+        .map(XWikiDocument::from)
+        .orElseGet(() -> createEmptyXWikiDoc(doc));
   }
 
-  private XWikiDocument loadXWikiDocInternal(XWikiDocument doc, XWikiContext context)
+  @Override
+  public Optional<CelDocument> loadCelDocument(DocumentReference docRef, String language)
       throws XWikiException {
-    LOGGER.trace("Cache: begin for docRef '{}' in cache", doc.getDocumentReference());
-    XWikiDocument ret;
-    String key = getKey(doc.getDocumentReference());
-    String keyWithLang = getKeyWithLang(doc);
+    var ref = withWiki(docRef, modelContext.getWikiRef());
+    LOGGER.trace("Cache: begin for ref '{}' in cache", ref);
+    String key = getKey(ref);
+    String keyWithLang = getKeyWithLang(key, language);
     if (doesNotExistsForKey(key) || doesNotExistsForKey(keyWithLang)) {
       LOGGER.debug("Cache: The document '{}' does not exist, return an empty one", keyWithLang);
-      ret = createEmptyXWikiDoc(doc);
+      return Optional.empty();
     } else {
       LOGGER.debug("Cache: Trying to get doc '{}' from cache", keyWithLang);
-      XWikiDocument cachedoc = getDocFromCache(keyWithLang);
-      if (cachedoc != null) {
+      CelDocument cachedDoc = getDocFromCache(keyWithLang);
+      if (cachedDoc != null) {
         LOGGER.debug("Cache: got doc '{}' from cache", keyWithLang);
       } else {
-        cachedoc = getDocumentLoader(keyWithLang).loadDocument(keyWithLang, doc, context);
+        cachedDoc = getDocumentLoader(keyWithLang)
+            .loadDocument(keyWithLang, ref, language)
+            .orElse(null);
       }
       LOGGER.trace("Cache: end for doc '{}' in cache", keyWithLang);
-      ret = cachedoc;
+      return Optional.ofNullable(cachedDoc);
     }
-    return ret;
   }
 
   private boolean doesNotExistsForKey(String key) {
-    return Boolean.FALSE.equals(getExistCache().get(key));
+    return Boolean.FALSE.equals(getExistCache().getIfPresent(key));
   }
 
   /**
    * getCache is private, thus for tests we need getDocFromCache to check the cache state
    */
-  XWikiDocument getDocFromCache(String key) {
-    return getDocCache().get(key);
+  CelDocument getDocFromCache(String key) {
+    return getDocCache().getIfPresent(key);
   }
 
   /**
    * getCache is private, thus for tests we need getExistFromCache to check the cache state
    */
   Boolean getExistFromCache(String key) {
-    return getExistCache().get(key);
+    return getExistCache().getIfPresent(key);
   }
 
   @Override
@@ -386,48 +337,53 @@ public class DocumentCacheStore extends DelegateStore implements XWikiCacheStore
   // FIXME [CELDEV-924] Store add lang support for exists check and cache
   private boolean existsInternal(XWikiDocument doc, XWikiContext context) throws XWikiException {
     String key = getKey(doc.getDocumentReference());
-    Boolean result = getExistCache().get(key);
+    Boolean result = getExistCache().getIfPresent(key);
     if (result == null) {
-      result = (getDocCache().get(key) != null);
+      result = (getDocCache().getIfPresent(key) != null);
       if (!result) {
         result = getBackingStore().exists(doc, context);
       }
-      getExistCache().set(key, result);
+      getExistCache().put(key, result);
     }
     LOGGER.trace("exists return '{}' for '{}'", result, key);
     return result;
   }
 
-  private Cache<XWikiDocument> getDocCache() {
-    initalize(); // make sure cache is initialized
-    return this.docCache;
+  private Cache<String, CelDocument> getDocCache() {
+    return this.docCache.get();
   }
 
-  private void setDocCache(String key, XWikiDocument doc) {
+  private void setDocCache(String key, CelDocument doc) {
     LOGGER.debug("setDocCache - '{}', '{}'", key, (doc == null ? " removed" : ""));
     if (doc == null) {
-      getDocCache().remove(key);
+      getDocCache().invalidate(key);
     } else {
-      getDocCache().set(key, doc);
+      getDocCache().put(key, doc);
     }
   }
 
-  private Cache<Boolean> getExistCache() {
-    initalize(); // make sure cache is initialized
-    return this.existCache;
+  private Cache<String, Boolean> getExistCache() {
+    return this.existCache.get();
   }
 
   private void setExistCache(String key, Boolean exists) {
     LOGGER.debug("setExistCache - '{}' to '{}'", key, exists);
     if (exists == null) {
-      getExistCache().remove(key);
+      getExistCache().invalidate(key);
     } else {
-      getExistCache().set(key, exists);
+      getExistCache().put(key, exists);
     }
   }
 
   private void setExistCache(XWikiDocument doc, Boolean exists) {
     setExistCache(getKeyWithLang(doc), exists);
+  }
+
+  public Metrics getMetrics() {
+    return new Metrics(
+        CacheStats.from(getDocCache(), getDocCacheCapacity()),
+        CacheStats.from(getExistCache(), getExistCacheCapacity()),
+        documentLoaderMap.size());
   }
 
   enum InvalidateState {
@@ -441,7 +397,7 @@ public class DocumentCacheStore extends DelegateStore implements XWikiCacheStore
 
   private class DocumentLoader {
 
-    private volatile XWikiDocument loadedDoc;
+    private volatile Optional<CelDocument> loadedDoc;
     private final String key;
 
     /**
@@ -480,7 +436,7 @@ public class DocumentCacheStore extends DelegateStore implements XWikiCacheStore
      * It is a very delicate case and very likely memory visibility breaks in less than 1 out of
      * 100'000 document loads. Thus it is difficult to test for correctness.
      */
-    private XWikiDocument loadDocument(String key, XWikiDocument doc, XWikiContext context)
+    private Optional<CelDocument> loadDocument(String key, DocumentReference docRef, String lang)
         throws XWikiException {
       checkArgument(key);
       if (loadedDoc == null) {
@@ -489,35 +445,35 @@ public class DocumentCacheStore extends DelegateStore implements XWikiCacheStore
             // if a thread is just between the document cache miss and getting the documentLoader
             // when the documentLoader removes itself from the map, then a new documentLoader is
             // generated. Therefore we double check here that still no document is in cache.
-            XWikiDocument loadingDoc = getDocCache().get(key);
-            if (loadingDoc == null) {
-              XWikiDocument newDoc = null;
+            CelDocument cachedDoc = getDocCache().getIfPresent(key);
+            Optional<CelDocument> loadingDoc;
+            if (cachedDoc == null) {
+              Optional<CelDocument> newDoc = null;
               do {
                 if ((loadingState.getAndSet(DOCSTATE_LOADING) < DOCSTATE_LOADING)
                     && (newDoc != null)) {
                   LOGGER_DL.info("DocumentLoader-'{}': invalidated docloader '{}' reloading",
-                      Thread.currentThread().getId(), key);
+                      Thread.currentThread().threadId(), key);
                 }
-                // use a further synchronized method call to prevent an unsafe publication of the
-                // new document over the cache
-                newDoc = new DocumentBuilder().buildDocument(key, doc, context);
+                newDoc = getBackingStore().loadCelDocument(docRef, lang);
               } while (!loadingState.compareAndSet(DOCSTATE_LOADING, DOCSTATE_FINISHED));
               LOGGER_DL.debug("DocumentLoader-'{}': put doc '{}' in cache",
-                  Thread.currentThread().getId(), key);
-              final String keyWithLang = getKeyWithLang(newDoc);
-              if (!newDoc.isNew()) {
-                setDocCache(keyWithLang, newDoc);
-                setExistCache(getKey(newDoc.getDocumentReference()), true);
-                setExistCache(keyWithLang, true);
+                  Thread.currentThread().threadId(), key);
+              if (newDoc.isPresent()) {
+                CelDocument document = newDoc.get();
+                setDocCache(key, document);
+                setExistCache(getKey(document.getDocumentReference()), true);
+                setExistCache(key, true);
               } else {
                 LOGGER_DL.debug("DocumentLoader-'{}': loading '{}' failed. Setting exists"
-                    + " to FALSE for '{}'", Thread.currentThread().getId(), key, keyWithLang);
-                setExistCache(keyWithLang, false);
+                    + " to FALSE for '{}'", Thread.currentThread().threadId(), key, key);
+                setExistCache(key, false);
               }
               loadingDoc = newDoc;
             } else {
               LOGGER_DL.debug("DocumentLoader-'{}': found in cache skip loding for '{}'",
-                  Thread.currentThread().getId(), key);
+                  Thread.currentThread().threadId(), key);
+              loadingDoc = Optional.of(cachedDoc);
             }
             documentLoaderMap.remove(key);
             // SonarLint Rule squid:S3064 - Assignment of lazy-initialized members should be
@@ -537,21 +493,6 @@ public class DocumentCacheStore extends DelegateStore implements XWikiCacheStore
       }
     }
 
-    private class DocumentBuilder {
-
-      private synchronized XWikiDocument buildDocument(String key, XWikiDocument doc,
-          XWikiContext context) throws XWikiException {
-        LOGGER_DL.trace("DocumentLoader-'{}': Trying to get doc '{}' for real",
-            Thread.currentThread().getId(), key);
-        // IMPORTANT: do not clone here. Creating new document is much faster.
-        XWikiDocument buildDoc = createEmptyXWikiDoc(doc);
-        buildDoc.setLanguage(doc.getLanguage());
-        buildDoc = getBackingStore().loadXWikiDoc(buildDoc, context);
-        buildDoc.setFromCache(!buildDoc.isNew());
-        return buildDoc;
-      }
-
-    }
   }
 
   private XWikiDocument createEmptyXWikiDoc(XWikiDocument doc) {
@@ -624,6 +565,30 @@ public class DocumentCacheStore extends DelegateStore implements XWikiCacheStore
       LOGGER.warn("getMetaData: illegal docData '{}'", Arrays.asList(docData), iae);
     }
     return Optional.ofNullable(metaData);
+  }
+
+  private static DocumentReference withWiki(DocumentReference docRef, WikiReference wikiRef) {
+    // Entity references are immutable; reuse matching references instead of rebuilding cache keys.
+    return !wikiRef.equals(docRef.getWikiReference())
+        ? RefBuilder.from(docRef).with(wikiRef).build(DocumentReference.class)
+        : docRef;
+  }
+
+  public record Metrics(CacheStats documents, CacheStats exists, int activeLoads) {}
+
+  public record CacheStats(
+      long size,
+      int capacity,
+      long hitCount,
+      long missCount,
+      double hitRate,
+      long evictionCount) {
+
+    static CacheStats from(Cache<?, ?> cache, int capacity) {
+      var stats = cache.stats();
+      return new CacheStats(cache.size(), capacity, stats.hitCount(), stats.missCount(),
+          stats.hitRate(), stats.evictionCount());
+    }
   }
 
 }

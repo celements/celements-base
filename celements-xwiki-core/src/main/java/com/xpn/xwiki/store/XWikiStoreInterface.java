@@ -21,7 +21,11 @@
 
 package com.xpn.xwiki.store;
 
+import static com.xpn.xwiki.XWikiConstant.*;
+
+import java.util.Date;
 import java.util.List;
+import java.util.Optional;
 
 import javax.validation.constraints.NotNull;
 
@@ -31,11 +35,13 @@ import org.xwiki.model.reference.WikiReference;
 import org.xwiki.query.QueryExecutor;
 import org.xwiki.query.QueryManager;
 
+import com.celements.wiki.exception.WikiMissingException;
 import com.xpn.xwiki.XWikiContext;
 import com.xpn.xwiki.XWikiException;
 import com.xpn.xwiki.doc.XWikiDocument;
 import com.xpn.xwiki.doc.XWikiLink;
 import com.xpn.xwiki.doc.XWikiLock;
+import com.xpn.xwiki.doc.CelDocument;
 import com.xpn.xwiki.objects.classes.BaseClass;
 
 @ComponentRole
@@ -47,6 +53,14 @@ public interface XWikiStoreInterface {
       throws XWikiException;
 
   XWikiDocument loadXWikiDoc(XWikiDocument doc, XWikiContext context) throws XWikiException;
+
+  default Optional<CelDocument.Default> loadCelDocument(DocumentReference docRef)
+      throws XWikiException {
+    return loadCelDocument(docRef, DEFAULT_LANG).map(CelDocument.Default.class::cast);
+  }
+
+  Optional<CelDocument> loadCelDocument(DocumentReference docRef, String language)
+      throws XWikiException;
 
   void deleteXWikiDoc(XWikiDocument doc, XWikiContext context) throws XWikiException;
 
@@ -519,6 +533,21 @@ public interface XWikiStoreInterface {
 
   void saveLock(XWikiLock lock, XWikiContext context, boolean bTransaction) throws XWikiException;
 
+  /**
+   * Atomically acquire or renew a document lock for the requested user. An existing lock
+   * owned by another user is replaced only if it has expired.
+   * Uses an independent transaction and returns only after it has committed. The document
+   * need not exist yet. A lock dated exactly at the expiry cutoff is considered active.
+   *
+   * @param lock the requested owner and timestamp; its optional wiki selects the database,
+   *          otherwise the current execution wiki is used
+   * @param expiredBefore locks older than this cutoff may be reclaimed
+   * @return true if the lock was committed with the requested user and timestamp;
+   *         false if another user holds an active lock, leaving that lock unchanged
+   * @throws XWikiException if the lock operation fails
+   */
+  boolean tryLock(XWikiLock lock, Date expiredBefore) throws XWikiException;
+
   void deleteLock(XWikiLock lock, XWikiContext context, boolean bTransaction) throws XWikiException;
 
   List<XWikiLink> loadLinks(long docId, XWikiContext context, boolean bTransaction)
@@ -557,7 +586,6 @@ public interface XWikiStoreInterface {
    * @return a list of XWikiDocument.
    * @throws XWikiException
    *           in case of error while performing the query.
-   *
    * @deprecated since 6.0, instead use {@link QueryExecutor}
    */
   @Deprecated
@@ -588,7 +616,6 @@ public interface XWikiStoreInterface {
    * @throws XWikiException
    *           in case of error while performing the query.
    * @since XWiki Core 1.1.2, XWiki Core 1.2M2
-   *
    * @deprecated since 6.0, instead use {@link QueryExecutor}
    */
   @Deprecated
@@ -613,7 +640,6 @@ public interface XWikiStoreInterface {
    * @return a list of XWikiDocument.
    * @throws XWikiException
    *           in case of error while performing the query.
-   *
    * @deprecated since 6.0, instead use {@link QueryExecutor}
    */
   @Deprecated
@@ -649,7 +675,6 @@ public interface XWikiStoreInterface {
    * @throws XWikiException
    *           in case of error while performing the query.
    * @since XWiki Core 1.1.2, XWiki Core 1.2M2
-   *
    * @deprecated since 6.0, instead use {@link QueryExecutor}
    */
   @Deprecated
@@ -670,6 +695,10 @@ public interface XWikiStoreInterface {
    */
   boolean existsWiki(@NotNull WikiReference wikiRef) throws XWikiException;
 
+  boolean isWikiEmpty(WikiReference wikiRef) throws WikiMissingException, XWikiException;
+
+  void initWiki(WikiReference wikiRef) throws XWikiException;
+
   /**
    * @deprecated instead use {@link #existsWiki(WikiReference)}
    */
@@ -683,7 +712,6 @@ public interface XWikiStoreInterface {
    *          the ref to the wiki
    * @throws XWikiException
    *           error when creating new wiki.
-   *
    */
   void createWiki(@NotNull WikiReference wikiRef) throws XWikiException;
 

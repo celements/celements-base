@@ -29,10 +29,13 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.StringTokenizer;
 
@@ -44,6 +47,7 @@ import org.hibernate.ObjectNotFoundException;
 import org.hibernate.Query;
 import org.hibernate.Session;
 import org.hibernate.SessionFactory;
+import org.hibernate.Transaction;
 import org.hibernate.cfg.Configuration;
 import org.hibernate.cfg.Settings;
 import org.hibernate.connection.ConnectionProvider;
@@ -62,13 +66,14 @@ import org.xwiki.model.reference.SpaceReference;
 import org.xwiki.model.reference.WikiReference;
 import org.xwiki.query.QueryManager;
 
-import com.celements.wiki.WikiMissingException;
+import com.celements.wiki.exception.WikiMissingException;
 import com.xpn.xwiki.XWikiContext;
 import com.xpn.xwiki.XWikiException;
 import com.xpn.xwiki.doc.XWikiAttachment;
 import com.xpn.xwiki.doc.XWikiDocument;
 import com.xpn.xwiki.doc.XWikiLink;
 import com.xpn.xwiki.doc.XWikiLock;
+import com.xpn.xwiki.doc.CelDocument;
 import com.xpn.xwiki.objects.BaseCollection;
 import com.xpn.xwiki.objects.BaseObject;
 import com.xpn.xwiki.objects.BaseStringProperty;
@@ -184,6 +189,7 @@ public class XWikiHibernateStore extends XWikiHibernateBaseStore implements XWik
     }
   }
 
+  @Override
   public boolean isWikiEmpty(WikiReference wikiRef) throws WikiMissingException, XWikiException {
     boolean bTransaction = true;
     try {
@@ -199,6 +205,17 @@ public class XWikiHibernateStore extends XWikiHibernateBaseStore implements XWik
       if (bTransaction) {
         endTransaction(false);
       }
+    }
+  }
+
+  @Override
+  public void initWiki(WikiReference wikiRef) throws XWikiException {
+    try {
+      updateSchema(wikiRef, true);
+    } catch (HibernateException e) {
+      throw new XWikiException(XWikiException.MODULE_XWIKI_STORE,
+          XWikiException.ERROR_XWIKI_STORE_HIBERNATE_CREATE_DATABASE,
+          "Exception while initializing wiki {0}", e, new Object[] { wikiRef });
     }
   }
 
@@ -318,6 +335,24 @@ public class XWikiHibernateStore extends XWikiHibernateBaseStore implements XWik
   @Override
   public XWikiDocument loadXWikiDoc(XWikiDocument doc, XWikiContext context) throws XWikiException {
     throw new UnsupportedOperationException("overwritten by CelHibStore");
+  }
+
+  @Override
+  public Optional<CelDocument.Default> loadCelDocument(DocumentReference docRef)
+      throws XWikiException {
+    return Optional.of(loadXWikiDoc(new XWikiDocument(docRef), getXContext()))
+        .filter(loaded -> !loaded.isNew())
+        .map(CelDocument.Default::from);
+  }
+
+  @Override
+  public Optional<CelDocument> loadCelDocument(DocumentReference docRef, String language)
+      throws XWikiException {
+    XWikiDocument doc = new XWikiDocument(docRef);
+    doc.setLanguage(language);
+    return Optional.of(loadXWikiDoc(doc, getXContext()))
+        .filter(loaded -> !loaded.isNew())
+        .map(CelDocument::from);
   }
 
   @Override
@@ -825,6 +860,59 @@ public class XWikiHibernateStore extends XWikiHibernateBaseStore implements XWik
   }
 
   @Override
+  public boolean tryLock(XWikiLock lock, Date expiredBefore) throws XWikiException {
+    checkNotNull(lock);
+    checkNotNull(lock.getDate());
+    checkNotNull(expiredBefore);
+    WikiReference originalWiki = getCurrentWiki();
+    Session session = null;
+    Transaction transaction = null;
+    try {
+      session = getSessionFactory().openSession();
+      setDatabase(session, lock.getWikiRef()
+          .orElseGet(() -> getEContext().get(WIKI).orElseThrow()));
+      transaction = session.beginTransaction();
+      session.getNamedQuery("tryLock")
+          .setLong("docId", lock.getDocId())
+          .setString("userName", lock.getUserName())
+          .setTimestamp("date", lock.getDate())
+          .setTimestamp("expiredBefore", expiredBefore)
+          .executeUpdate();
+      XWikiLock stored = (XWikiLock) session.load(XWikiLock.class, lock.getDocId());
+      boolean reserved = Objects.equals(lock.getUserName(), stored.getUserName());
+      transaction.commit();
+      return reserved;
+    } catch (Exception exc) {
+      rollback(transaction, exc);
+      throw new XWikiException(XWikiException.MODULE_XWIKI_STORE,
+          XWikiException.ERROR_XWIKI_STORE_HIBERNATE_SAVING_LOCK,
+          "Exception while reserving document lock", exc);
+    } finally {
+      setCurrentWiki(originalWiki);
+      if (session != null) {
+        try {
+          session.close();
+        } catch (HibernateException closeExc) {
+          logger.warn("Failed to close lock reservation session", closeExc);
+        }
+      }
+    }
+  }
+
+  private void rollback(Transaction transaction, Exception exc) throws XWikiException {
+    if (transaction != null) {
+      try {
+        transaction.rollback();
+      } catch (HibernateException rollbackExc) {
+        exc.addSuppressed(rollbackExc);
+        throw new XWikiException(XWikiException.MODULE_XWIKI_STORE,
+            XWikiException.ERROR_XWIKI_STORE_HIBERNATE_SAVING_LOCK,
+            "Exception while rolling back lock reservation", exc);
+      }
+    }
+  }
+
+  @Override
   public void deleteLock(XWikiLock lock, XWikiContext context, boolean bTransaction)
       throws XWikiException {
     try {
@@ -991,17 +1079,17 @@ public class XWikiHibernateStore extends XWikiHibernateBaseStore implements XWik
     // renderer uses context.getDoc().getSpace() to find out the space name if no
     // space is specified in the link. A better implementation would be to pass
     // explicitely the current space to the render() method.
-    ExecutionContext econtext = new ExecutionContext();
     Execution execution = Utils.getComponent(Execution.class);
     List<String> links;
     try {
       // Create new clean context to avoid wiki manager plugin requests in same session
-      XWikiContext renderContext = (XWikiContext) context.clone();
-      renderContext.setDoc(doc);
-      econtext.set(XWIKI_CONTEXT, renderContext);
-      Utils.getComponent(ExecutionContextManager.class).initialize(econtext);
+      ExecutionContext econtext = Utils.getComponent(ExecutionContextManager.class)
+          .clone(execution.getContext());
       execution.pushContext(econtext);
       try {
+        econtext.set(DOC, doc);
+        XWikiContext renderContext = econtext.get(XWIKI_CONTEXT)
+            .orElseThrow(IllegalStateException::new);
         XWikiRenderer renderer = renderContext.getWiki().getRenderingEngine().getRenderer("wiki");
         renderer.render(doc.getContent(), doc, doc, renderContext);
         links = (List<String>) renderContext.get("links");

@@ -22,6 +22,9 @@ package com.xpn.xwiki;
 import static com.celements.common.MoreObjectsCel.*;
 import static com.celements.common.lambda.LambdaExceptionUtil.*;
 import static com.celements.execution.XWikiExecutionProp.*;
+import static com.celements.spring.context.SpringContextProvider.*;
+import static com.google.common.base.Predicates.*;
+import static com.xpn.xwiki.XWikiConstant.*;
 
 import java.io.File;
 import java.io.IOException;
@@ -34,8 +37,10 @@ import java.net.InetAddress;
 import java.net.MalformedURLException;
 import java.net.URI;
 import java.net.URL;
+import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.text.DateFormatSymbols;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -55,7 +60,10 @@ import java.util.ResourceBundle;
 import java.util.Set;
 import java.util.TimeZone;
 import java.util.Vector;
+import java.util.concurrent.ExecutionException;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import javax.servlet.http.Cookie;
 
@@ -89,6 +97,7 @@ import org.xwiki.model.reference.DocumentReference;
 import org.xwiki.model.reference.DocumentReferenceResolver;
 import org.xwiki.model.reference.EntityReference;
 import org.xwiki.model.reference.EntityReferenceSerializer;
+import org.xwiki.model.reference.LocalDocumentReference;
 import org.xwiki.model.reference.SpaceReference;
 import org.xwiki.model.reference.WikiReference;
 import org.xwiki.observation.EventListener;
@@ -101,7 +110,7 @@ import org.xwiki.url.XWikiEntityURL;
 import org.xwiki.url.standard.XWikiURLBuilder;
 import org.xwiki.xml.internal.XMLScriptService;
 
-import com.celements.logging.LogUtils;
+import com.celements.init.wiki.MainXClassInitializer;
 import com.celements.model.reference.RefBuilder;
 import com.celements.store.StoreFactory;
 import com.celements.wiki.WikiService;
@@ -118,6 +127,8 @@ import com.xpn.xwiki.doc.XWikiAttachment;
 import com.xpn.xwiki.doc.XWikiDeletedDocument;
 import com.xpn.xwiki.doc.XWikiDocument;
 import com.xpn.xwiki.doc.XWikiDocumentArchive;
+import com.xpn.xwiki.doc.CelDocument;
+import com.xpn.xwiki.doc.CelObject;
 import com.xpn.xwiki.internal.event.AttachmentAddedEvent;
 import com.xpn.xwiki.internal.event.AttachmentDeletedEvent;
 import com.xpn.xwiki.internal.event.AttachmentUpdatedEvent;
@@ -175,6 +186,7 @@ public class XWiki implements EventListener {
   public static final String SERVLET_CONTEXT_KEY = "xwiki.instance";
 
   protected static final Logger LOGGER = LoggerFactory.getLogger(XWiki.class);
+  private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
   /** XWiki configuration loaded from xwiki.cfg. */
   private XWikiConfig config;
@@ -244,6 +256,9 @@ public class XWiki implements EventListener {
    */
   private static final String VERSION_FILE = "/WEB-INF/version.properties";
 
+  private static final Pattern CEL_LANGUAGE_PARAM_PATTERN = Pattern
+      .compile("(?:^|&)language=([^&]*)");
+
   /**
    * Property containing the version value in the {@link #VERSION_FILE} file.
    */
@@ -258,11 +273,6 @@ public class XWiki implements EventListener {
    * Temp directory
    */
   private static File tempDir = null;
-
-  /**
-   * List of configured syntax ids.
-   */
-  private List<String> configuredSyntaxes;
 
   /**
    * Used to convert a proper Document Reference to string (standard form).
@@ -399,10 +409,6 @@ public class XWiki implements EventListener {
     this.isReadOnly = ("yes".equalsIgnoreCase(ro) || "true".equalsIgnoreCase(ro)
         || "1".equalsIgnoreCase(ro));
 
-    // Save the configured syntaxes
-    String syntaxes = Param("xwiki.rendering.syntaxes", "xwiki/1.0");
-    this.configuredSyntaxes = Arrays.asList(StringUtils.split(syntaxes, " ,"));
-
     Utils.getComponent(ObservationManager.class).addListener(this);
 
     LOGGER.debug("XWiki init done");
@@ -441,9 +447,22 @@ public class XWiki implements EventListener {
     getSkinClass(context);
     getGlobalRightsClass(context);
     getSheetClass(context);
-    if (context.getDatabase().equals(context.getMainXWiki()) && "1".equals(Param(
-        "xwiki.preferences.redirect"))) {
-      getRedirectClass(context);
+    if (context.isMainWiki()) {
+      initializeMandatoryMainClasses();
+      // TODO move to own MainXClassInitializer in celements-global-redirect
+      if ("1".equals(Param("xwiki.preferences.redirect"))) {
+        getRedirectClass(context);
+      }
+    }
+    getPluginManager().virtualInit(context); // init plugin classes
+  }
+
+  private void initializeMandatoryMainClasses() throws XWikiException {
+    try {
+      getSpringContext().getBeansOfType(MainXClassInitializer.class).values()
+          .forEach(rethrowConsumer(MainXClassInitializer::run));
+    } catch (ExecutionException exc) {
+      throw new XWikiException(0, 0, "failed to create main classes", exc);
     }
   }
 
@@ -478,12 +497,10 @@ public class XWiki implements EventListener {
       synchronized (wikiName) {
         XWikiHibernateStore store = getHibernateStore();
         if (store != null) {
-          store.updateSchema(context, force);
+          store.updateSchema(context.getWikiRef(), force);
         }
         if (initClasses) {
           initializeMandatoryClasses(context);
-          getPluginManager().virtualInit(context);
-          getRenderingEngine().virtualInit(context);
         }
       }
     } finally {
@@ -786,6 +803,11 @@ public class XWiki implements EventListener {
 
   public XWikiStoreInterface getStore() {
     return this.store;
+  }
+
+  public Optional<CelDocument.Default> getCelDocument(DocumentReference docRef)
+      throws XWikiException {
+    return getStore().loadCelDocument(docRef);
   }
 
   public XWikiAttachmentStoreInterface getAttachmentStore() {
@@ -1631,32 +1653,29 @@ public class XWiki implements EventListener {
    */
   public String getXWikiPreference(String prefname, String fallback_param, String default_value,
       XWikiContext context) {
+    return getXWikiPreference(prefname, fallback_param, default_value,
+        context.getWikiRef(), context.getLanguage());
+  }
+
+  /**
+   * Obtain a preference for the explicit wiki and language, falling back to the first
+   * preference object, the config parameter, and finally the default value.
+   */
+  public String getXWikiPreference(String prefname, String fallback_param, String default_value,
+      WikiReference wikiRef, String language) {
     try {
-      DocumentReference xwikiPreferencesReference = new DocumentReference("XWikiPreferences",
-          new SpaceReference("XWiki", new WikiReference(context.getDatabase())));
-      XWikiDocument doc = getDocument(xwikiPreferencesReference, context);
-      // First we try to get a translated preference object
-      BaseObject object = doc.getXObject(xwikiPreferencesReference, "default_language",
-          context.getLanguage(), true);
-      String result = "";
-
-      if (object != null) {
-        try {
-          result = object.getStringValue(prefname);
-        } catch (Exception e) {
-          LOGGER.warn("Exception while getting wiki preference [" + prefname + "]", e);
-        }
-      }
-      // If empty we take it from the default pref object
-      if (result.equals("")) {
-        object = doc.getXObject();
-        if (object != null) {
-          result = object.getStringValue(prefname);
-        }
-      }
-
-      if (!result.equals("")) {
-        return result;
+      var wikiPrefDocRef = new DocumentReference(XWIKI_PREF_DOC_NAME,
+          new SpaceReference(XWIKI_SPACE, wikiRef));
+      var result = getCelDocument(wikiPrefDocRef)
+          .flatMap(doc -> getPreferenceObject(doc, language)
+              .map(object -> object.getStringValue(prefname))
+              .filter(not(String::isEmpty))
+              .or(() -> doc.streamXObjects(doc.getDocumentReference())
+                  .findFirst()
+                  .map(object -> object.getStringValue(prefname))
+                  .filter(not(String::isEmpty))));
+      if (result.isPresent()) {
+        return result.get();
       }
     } catch (Exception e) {
       LOGGER.warn("Exception while getting wiki preference [" + prefname + "]", e);
@@ -1681,34 +1700,33 @@ public class XWiki implements EventListener {
   public String getSpacePreference(String preference, String space, String defaultValue,
       XWikiContext context) {
     // If there's no space defined then don't return space preferences (since it'll usually mean
-    // that the current
-    // doc is not set).
+    // that the current doc is not set).
     if (space != null) {
       try {
-        XWikiDocument doc = getDocument(space + ".WebPreferences", context);
-
+        var spacePrefDocRef = new DocumentReference(WEB_PREF_DOC_NAME,
+            new SpaceReference(space, context.getWikiRef()));
         // First we try to get a translated preference object
-        DocumentReference xwikiPreferencesReference = new DocumentReference("XWikiPreferences",
-            new SpaceReference("XWiki", new WikiReference(context.getDatabase())));
-        BaseObject object = doc.getXObject(xwikiPreferencesReference, "default_language",
-            context.getLanguage(), true);
-        String result = "";
-        if (object != null) {
-          try {
-            result = object.getStringValue(preference);
-          } catch (Exception e) {
-            LOGGER.warn("Exception while getting space preference [" + preference + "]", e);
-          }
-        }
-
-        if (!result.equals("")) {
-          return result;
+        var result = getCelDocument(spacePrefDocRef)
+            .flatMap(doc -> getPreferenceObject(doc, context.getLanguage())
+                .map(object -> object.getStringValue(preference))
+                .filter(not(String::isEmpty)));
+        if (result.isPresent()) {
+          return result.get();
         }
       } catch (Exception e) {
         LOGGER.warn("Exception while getting space preference [" + preference + "]", e);
       }
     }
     return getXWikiPreference(preference, defaultValue, context);
+  }
+
+  private static Optional<CelObject> getPreferenceObject(
+      CelDocument.Default doc, String language) {
+    var classRef = new LocalDocumentReference(XWIKI_SPACE, XWIKI_PREF_DOC_NAME);
+    return doc.streamXObjects(classRef)
+        .filter(obj -> obj.getStringValue("default_language").equals(language))
+        .findFirst()
+        .or(() -> doc.streamXObjects(classRef).findFirst());
   }
 
   public String getUserPreference(String prefname, XWikiContext context) {
@@ -1798,7 +1816,15 @@ public class XWiki implements EventListener {
     // from the XWiki preferences settings. Otherwise set a cookie to remember the language
     // in use.
     try {
-      language = Util.normalizeLanguage(context.getRequest().getParameter("language"));
+      XWikiRequest request = context.getRequest();
+      if (request != null) {
+        String contentType = request.getContentType();
+        if ((contentType != null) && contentType.toLowerCase().startsWith("multipart/")) {
+          language = Util.normalizeLanguage(getLanguageFromQueryString(request.getQueryString()));
+        } else {
+          language = Util.normalizeLanguage(request.getParameter("language"));
+        }
+      }
       if ((language != null) && (!language.equals(""))) {
         LOGGER.debug("language '{}' from request found, setting cookie", language);
         if (language.equals("default")) {
@@ -1888,6 +1914,32 @@ public class XWiki implements EventListener {
     // Finally, use the default language from the global preferences.
     context.setLanguage(defaultLanguage);
     return defaultLanguage;
+  }
+
+  /**
+   * Extract the language parameter from the query string.
+   * <p>
+   * This is used to bypass {@link javax.servlet.ServletRequest#getParameter(String)} for multipart
+   * requests because calling `getParameter` triggers the container (Tomcat) to parse the request
+   * body, which consumes the input stream and breaks downstream multipart parsing in Spring's
+   * DispatcherServlet.
+   *
+   * @param queryString
+   *          the request query string
+   * @return the language parameter value, or null if not found
+   */
+  private String getLanguageFromQueryString(String queryString) {
+    if (queryString != null) {
+      Matcher m = CEL_LANGUAGE_PARAM_PATTERN.matcher(queryString);
+      if (m.find()) {
+        try {
+          return URLDecoder.decode(m.group(1), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+          return m.group(1);
+        }
+      }
+    }
+    return null;
   }
 
   /**
@@ -2135,6 +2187,11 @@ public class XWiki implements EventListener {
 
   public int getXWikiPreferenceAsInt(String preference, int defaultValue, XWikiContext context) {
     return NumberUtils.toInt(getXWikiPreference(preference, context), defaultValue);
+  }
+
+  public int getXWikiPreferenceAsInt(WikiReference wikiRef, String preference, int defaultValue) {
+    return NumberUtils.toInt(getXWikiPreference(preference, "", "",
+        wikiRef, getXWikiContext().getLanguage()), defaultValue);
   }
 
   public int getXWikiPreferenceAsInt(String preference, String fallbackParameter, int defaultValue,
@@ -2977,7 +3034,7 @@ public class XWiki implements EventListener {
   }
 
   public String generateRandomString(int size) {
-    return RandomStringUtils.randomAlphanumeric(size);
+    return RandomStringUtils.random(size, 0, 0, true, true, null, SECURE_RANDOM);
   }
 
   public String generateValidationKey(int size) {
@@ -3070,8 +3127,8 @@ public class XWiki implements EventListener {
 
   public boolean checkAccess(String action, XWikiDocument doc, XWikiContext context)
       throws XWikiException {
-    if (action.equals("skin") && (doc.getSpace().equals("skins") || doc.getSpace().equals(
-        "resources"))) {
+    if ((action.equals("skin") || action.equals("file"))
+        && (doc.getSpace().equals("skins") || doc.getSpace().equals("resources"))) {
       // We still need to call checkAuth to set the proper user.
       XWikiUser user = checkAuth(context);
       if (user != null) {
@@ -4810,12 +4867,18 @@ public class XWiki implements EventListener {
       throws XWikiException {
     // Used to avoid recursive loading of documents if there are recursives usage of classes
     BaseClass bclass = context.getBaseClass(documentReference);
-    if (bclass != null) {
-      return bclass;
+    if (bclass == null) {
+      bclass = getCelDocument(documentReference)
+          .flatMap(CelDocument.Default::getXClass)
+          .orElse(null);
+      if (bclass != null) {
+        context.addBaseClass(bclass);
+      } else {
+        bclass = new BaseClass();
+        bclass.setDocumentReference(documentReference);
+      }
     }
-    LOGGER.debug("getXClass - doc [{}] exists [{}]", documentReference,
-        LogUtils.defer(rethrowSupplier(() -> exists(documentReference, context))));
-    return getDocument(documentReference, context).getXClass();
+    return bclass;
   }
 
   /**
@@ -5479,17 +5542,20 @@ public class XWiki implements EventListener {
   /**
    * @return the ids of configured syntaxes for this wiki (eg "xwiki/1.0", "xwiki/2.0",
    *         "mediawiki/1.0", etc)
+   * @deprecated since 7.0 only syntax10 support in the future
    */
+  @Deprecated(since = "7.0.", forRemoval = true)
   public List<String> getConfiguredSyntaxes() {
-    return this.configuredSyntaxes;
+    return List.of(Syntax.XWIKI_1_0.toIdString());
   }
 
   /**
    * @return the syntax id of the syntax to use when creating new documents.
+   * @deprecated since 7.0 only syntax10 support in the future
    */
+  @Deprecated(since = "7.0.", forRemoval = true)
   public String getDefaultDocumentSyntax() {
-    // TODO: Fix this method to return a Syntax object instead of a String
-    return Utils.getComponent(CoreConfiguration.class).getDefaultDocumentSyntax().toIdString();
+    return Syntax.XWIKI_1_0.toIdString();
   }
 
   /**
