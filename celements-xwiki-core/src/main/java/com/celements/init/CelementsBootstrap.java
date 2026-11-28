@@ -1,6 +1,7 @@
 package com.celements.init;
 
 import static com.celements.execution.XWikiExecutionProp.*;
+import static com.celements.logging.LogUtils.*;
 import static com.google.common.base.Preconditions.*;
 import static com.xpn.xwiki.XWikiConstant.*;
 import static com.xpn.xwiki.user.api.XWikiRightService.*;
@@ -94,7 +95,7 @@ public class CelementsBootstrap implements ApplicationListener<CelementsStartedE
       XWiki xwiki = bootstrapXWiki();
       // make XWiki available to all requests via servlet context, see {@link XWikiProvider}
       xwikiFuture.complete(xwiki);
-      LOGGER.info("XWiki initialised");
+      LOGGER.info("XWiki initialised: {}", defer(xwiki::printConfig));
     } catch (Exception exc) {
       xwikiFuture.completeExceptionally(exc);
       LOGGER.error("Celements bootstrap failed");

@@ -32,6 +32,7 @@ import org.hibernate.Transaction;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
+import org.xwiki.configuration.ConfigurationSource;
 
 import com.xpn.xwiki.XWikiConstant;
 import com.xpn.xwiki.test.AbstractComponentTest;
@@ -47,7 +48,9 @@ public class XWikiHibernateStoreTest extends AbstractComponentTest {
   XWikiHibernateStore store;
 
   @Before
-  public void setUp() {
+  public void setUp() throws Exception {
+    registerComponentMock(ConfigurationSource.class, "allproperties",
+        createDefaultMock(ConfigurationSource.class));
     store = Utils.getComponent(XWikiHibernateStore.class);
     store.setPath("whatever");
   }

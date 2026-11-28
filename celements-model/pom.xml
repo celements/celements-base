@@ -8,7 +8,7 @@
   <modelVersion>4.0.0</modelVersion>
   <artifactId>celements-model</artifactId>
   <version>7.5-SNAPSHOT</version>
-  <description>Celements XWiki</description>
+  <description>Celements Model</description>
   <properties>
     <surefire.reportsDirectory>${project.build.directory}/surefire-reports</surefire.reportsDirectory>
   </properties>
@@ -58,6 +58,7 @@
     <dependency>
       <groupId>com.celements</groupId>
       <artifactId>celements-config-source</artifactId>
+      <scope>provided</scope>
     </dependency>
     <dependency>
       <groupId>com.celements</groupId>
