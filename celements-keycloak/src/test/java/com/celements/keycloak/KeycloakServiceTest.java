@@ -131,22 +131,22 @@ public class KeycloakServiceTest extends AbstractComponentTest {
   }
 
   @Test
-  public void test_localCreatedPreferencesInvalidateCaches() {
+  public void test_onEvent_localCreatedPreferences() {
     assertPreferencesCacheInvalidation(SaveEventOperation.CREATED, false);
   }
 
   @Test
-  public void test_localUpdatedPreferencesInvalidateCaches() {
+  public void test_onEvent_localUpdatedPreferences() {
     assertPreferencesCacheInvalidation(SaveEventOperation.UPDATED, false);
   }
 
   @Test
-  public void test_remoteCreatedPreferencesInvalidateCaches() {
+  public void test_onEvent_remoteCreatedPreferences() {
     assertPreferencesCacheInvalidation(SaveEventOperation.CREATED, true);
   }
 
   @Test
-  public void test_remoteUpdatedPreferencesInvalidateCaches() {
+  public void test_onEvent_remoteUpdatedPreferences() {
     assertPreferencesCacheInvalidation(SaveEventOperation.UPDATED, true);
   }
 

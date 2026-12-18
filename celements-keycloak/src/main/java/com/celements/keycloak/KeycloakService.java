@@ -32,7 +32,7 @@ import org.xwiki.model.reference.DocumentReference;
 import org.xwiki.model.reference.WikiReference;
 import org.xwiki.observation.event.Event;
 
-import com.celements.common.observation.listener.AbstractLocalEventListener;
+import com.celements.common.observation.listener.AbstractRemoteEventListener;
 import com.celements.configuration.CelementsFromWikiConfigurationSource;
 import com.celements.model.reference.RefBuilder;
 import com.celements.observation.save.SaveEventOperation;
@@ -223,7 +223,7 @@ public class KeycloakService implements IdentityService {
 
   @Component(AuthCacheInvalidationListener.NAME)
   public class AuthCacheInvalidationListener
-      extends AbstractLocalEventListener<XWikiDocument, Object> {
+      extends AbstractRemoteEventListener<XWikiDocument, Object> {
 
     public static final String NAME = "keycloakServiceAuthCacheInvalidationListener";
 
@@ -245,11 +245,6 @@ public class KeycloakService implements IdentityService {
     private ClassReference getXWikiPreferencesClassRef() {
       return RefBuilder.create().space(XWikiConstant.XWIKI_SPACE)
           .doc(XWikiConstant.XWIKI_PREF_DOC_NAME).build(ClassReference.class);
-    }
-
-    @Override
-    protected void onRemoteEvent(Event event, XWikiDocument changedDoc, Object data) {
-      onEventInternal(event, changedDoc, data);
     }
 
     @Override
