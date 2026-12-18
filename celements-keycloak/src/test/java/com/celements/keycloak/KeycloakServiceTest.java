@@ -1,5 +1,6 @@
 package com.celements.keycloak;
 
+import static com.celements.execution.XWikiExecutionProp.*;
 import static org.easymock.EasyMock.*;
 import static org.junit.Assert.*;
 
@@ -10,12 +11,21 @@ import org.junit.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.xwiki.configuration.ConfigurationSource;
 import org.xwiki.context.Execution;
+import org.xwiki.model.reference.ClassReference;
+import org.xwiki.model.reference.DocumentReference;
+import org.xwiki.model.reference.ImmutableObjectReference;
 import org.xwiki.model.reference.WikiReference;
+import org.xwiki.observation.remote.RemoteObservationManagerContext;
 
 import com.celements.common.test.AbstractComponentTest;
 import com.celements.configuration.CelementsFromWikiConfigurationSource;
+import com.celements.model.context.ModelContext;
+import com.celements.observation.save.SaveEventOperation;
+import com.celements.observation.save.object.ObjectEvent;
 import com.celements.spring.security.oauth2.wiki.TenantOicdActiveRequestMatcher;
 import com.celements.wiki.WikiDescriptorService;
+import com.xpn.xwiki.XWikiConstant;
+import com.xpn.xwiki.doc.XWikiDocument;
 
 public class KeycloakServiceTest extends AbstractComponentTest {
 
@@ -117,6 +127,86 @@ public class KeycloakServiceTest extends AbstractComponentTest {
     var service = getBeanFactory().getBean(KeycloakService.class);
     assertFalse(service.isConfigValid());
 
+    verifyDefault();
+  }
+
+  @Test
+  public void test_localCreatedPreferencesInvalidateCaches() {
+    assertPreferencesCacheInvalidation(SaveEventOperation.CREATED, false);
+  }
+
+  @Test
+  public void test_localUpdatedPreferencesInvalidateCaches() {
+    assertPreferencesCacheInvalidation(SaveEventOperation.UPDATED, false);
+  }
+
+  @Test
+  public void test_remoteCreatedPreferencesInvalidateCaches() {
+    assertPreferencesCacheInvalidation(SaveEventOperation.CREATED, true);
+  }
+
+  @Test
+  public void test_remoteUpdatedPreferencesInvalidateCaches() {
+    assertPreferencesCacheInvalidation(SaveEventOperation.UPDATED, true);
+  }
+
+  private void assertPreferencesCacheInvalidation(SaveEventOperation operation, boolean remote) {
+    expectRealm(Optional.of("alumni"));
+    expect(configSource.containsKey(KeycloakService.BASE_URL_PROPERTY)).andStubReturn(true);
+    expect(configSource.getProperty(KeycloakService.BASE_URL_PROPERTY, String.class))
+        .andStubReturn("https://iam.example.org");
+    replayDefault();
+
+    var service = getBeanFactory().getBean(KeycloakService.class);
+    var listener = getBeanFactory().getBean(KeycloakService.AuthCacheInvalidationListener.class);
+    var executionContext = getBeanFactory().getBean(Execution.class).getContext();
+    var modelContext = getBeanFactory().getBean(ModelContext.class);
+    var remoteContext = getBeanFactory().getBean(RemoteObservationManagerContext.class);
+    var targetWiki = new WikiReference("alumni");
+    var otherWiki = XWikiConstant.MAIN_WIKI;
+    modelContext.setWikiRef(targetWiki);
+    var manager = service.getAuthenticationManagerForWiki(targetWiki);
+    var decoder = service.getJwtDecoder();
+    modelContext.setWikiRef(otherWiki);
+    var otherManager = service.getAuthenticationManagerForWiki(otherWiki);
+    var otherDecoder = service.getJwtDecoder();
+    modelContext.setWikiRef(remote ? otherWiki : targetWiki);
+    if (remote) {
+      remoteContext.pushRemoteState();
+    }
+    var classRef = new ClassReference("XWiki", "XWikiPreferences");
+    var event = new ObjectEvent(operation, classRef);
+    assertTrue(listener.getEvents().stream().anyMatch(registered -> registered.matches(event)));
+    try {
+      var unrelatedRef = new DocumentReference("alumni", "Other", "XWikiPreferences");
+      listener.onEvent(event, new XWikiDocument(unrelatedRef),
+          new ImmutableObjectReference(unrelatedRef, classRef, 0));
+      modelContext.setWikiRef(targetWiki);
+      assertSame(manager, service.getAuthenticationManagerForWiki(targetWiki));
+      assertSame(decoder, service.getJwtDecoder());
+      modelContext.setWikiRef(remote ? otherWiki : targetWiki);
+      var preferencesRef = new DocumentReference("alumni", "XWiki", "XWikiPreferences");
+      assertEquals(remote ? otherWiki : targetWiki, executionContext.get(WIKI).orElseThrow());
+      assertEquals(remote ? otherWiki : targetWiki, modelContext.getWikiRef());
+      assertEquals(remote, remoteContext.isRemoteState());
+      listener.onEvent(event, new XWikiDocument(preferencesRef),
+          new ImmutableObjectReference(preferencesRef, classRef, 0));
+    } finally {
+      if (remote) {
+        remoteContext.popRemoteState();
+      }
+    }
+
+    modelContext.setWikiRef(otherWiki);
+    assertSame(otherManager, service.getAuthenticationManagerForWiki(otherWiki));
+    assertSame(otherDecoder, service.getJwtDecoder());
+    modelContext.setWikiRef(targetWiki);
+    var rebuiltManager = service.getAuthenticationManagerForWiki(targetWiki);
+    var rebuiltDecoder = service.getJwtDecoder();
+    assertNotSame(manager, rebuiltManager);
+    assertNotSame(decoder, rebuiltDecoder);
+    assertSame(rebuiltManager, service.getAuthenticationManagerForWiki(targetWiki));
+    assertSame(rebuiltDecoder, service.getJwtDecoder());
     verifyDefault();
   }
 

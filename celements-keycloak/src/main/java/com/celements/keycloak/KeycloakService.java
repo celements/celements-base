@@ -28,6 +28,7 @@ import org.springframework.stereotype.Component;
 import org.xwiki.configuration.ConfigurationSource;
 import org.xwiki.context.Execution;
 import org.xwiki.model.reference.ClassReference;
+import org.xwiki.model.reference.DocumentReference;
 import org.xwiki.model.reference.WikiReference;
 import org.xwiki.observation.event.Event;
 
@@ -37,7 +38,6 @@ import com.celements.model.reference.RefBuilder;
 import com.celements.observation.save.SaveEventOperation;
 import com.celements.observation.save.object.ObjectEvent;
 import com.celements.spring.security.oauth2.IdentityService;
-import com.google.common.base.Objects;
 import com.xpn.xwiki.XWikiConstant;
 import com.xpn.xwiki.doc.XWikiDocument;
 
@@ -248,17 +248,23 @@ public class KeycloakService implements IdentityService {
     }
 
     @Override
+    protected void onRemoteEvent(Event event, XWikiDocument changedDoc, Object data) {
+      onEventInternal(event, changedDoc, data);
+    }
+
+    @Override
     protected void onEventInternal(@NotNull Event event, @NotNull XWikiDocument changedDoc,
         @Nullable Object data) {
-      if (Objects.equal(changedDoc.getDocumentReference(),
-          context.getXWikiPreferencesDocRef())) {
-        logger.trace("changes on {} saved. Invalidating authentication manager cache",
-            changedDoc.getDocumentReference());
-        authManagerCache.remove(changedDoc.getWikiRef().getName());
-        jwtDecoderCache.remove(changedDoc.getWikiRef().getName());
+      DocumentReference changedRef = changedDoc.getDocumentReference();
+      String wikiName = changedRef.getWikiReference().getName();
+      DocumentReference preferencesRef = new DocumentReference(wikiName,
+          XWikiConstant.XWIKI_SPACE, XWikiConstant.XWIKI_PREF_DOC_NAME);
+      if (preferencesRef.equals(changedRef)) {
+        logger.trace("changes on {} saved. Invalidating authentication caches", changedRef);
+        authManagerCache.remove(wikiName);
+        jwtDecoderCache.remove(wikiName);
       } else {
-        logger.trace("changes on {} saved. NOT invalidating authentication manager cache",
-            changedDoc.getDocumentReference());
+        logger.trace("changes on {} saved. NOT invalidating authentication caches", changedRef);
       }
     }
 
