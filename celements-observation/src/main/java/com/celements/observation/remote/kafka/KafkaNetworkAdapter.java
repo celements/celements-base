@@ -4,10 +4,12 @@ import static com.google.common.base.Preconditions.*;
 import static java.nio.charset.StandardCharsets.*;
 import static org.springframework.util.SerializationUtils.*;
 
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -80,6 +82,8 @@ public class KafkaNetworkAdapter implements NetworkAdapter {
   private final Supplier<DefaultKafkaConsumerFactory<String, byte[]>> consumerFactory;
   private volatile ConcurrentMessageListenerContainer<String, byte[]> consumer;
 
+  private final Map<String, Instant> lastProbeByProducer = new ConcurrentHashMap<>();
+
   private final Supplier<Optional<BytesEncryptor>> encryptor;
   private boolean stopped;
 
@@ -126,6 +130,7 @@ public class KafkaNetworkAdapter implements NetworkAdapter {
     listener = (kafkaRecord, ack) -> receive(kafkaRecord, ack, onRemoteEvent);
     props.setMessageListener(listener);
     consumer = new ConcurrentMessageListenerContainer<>(consumerFactory.get(), props);
+    lastProbeByProducer.clear();
     consumer.setConcurrency(1);
     consumer.start();
     LOGGER.info("startConsumer - topic [{}]", config.getTopic());
@@ -137,12 +142,18 @@ public class KafkaNetworkAdapter implements NetworkAdapter {
     return (consumer != null) && consumer.isRunning() && consumer.isChildRunning();
   }
 
+  @NotNull
+  Map<String, Instant> lastProbeByProducer() {
+    return Map.copyOf(lastProbeByProducer);
+  }
+
   /** May block on Kafka metadata or buffer space; invoke off the request thread. */
   @NotNull
   CompletionStage<@NotNull SendResult<String, byte[]>> probeProducer() {
     var producer = this.producer;
     checkState(producer != null, "Kafka producer is not started");
     var record = new ProducerRecord<String, byte[]>(config.getTopic(), "observation", new byte[0]);
+    record.headers().add(KEY_ORIGIN, config.getClientId().getBytes(UTF_8));
     record.headers().add(KEY_HEALTH_PROBE, new byte[] { 1 });
     return producer.send(record).completable();
   }
@@ -179,7 +190,7 @@ public class KafkaNetworkAdapter implements NetworkAdapter {
   private void receive(ConsumerRecord<String, byte[]> kafkaRecord, Acknowledgment ack,
       Consumer<RemoteEventData> onRemoteEvent) {
     try {
-      if (isHealthProbe(kafkaRecord)) {
+      if (handleHealthProbe(kafkaRecord)) {
         return;
       }
       if (checkOrigin(kafkaRecord) && checkEncryption(kafkaRecord)) {
@@ -192,8 +203,19 @@ public class KafkaNetworkAdapter implements NetworkAdapter {
     }
   }
 
-  private boolean isHealthProbe(ConsumerRecord<String, byte[]> record) {
-    return record.headers().lastHeader(KEY_HEALTH_PROBE) != null;
+  private boolean handleHealthProbe(ConsumerRecord<String, byte[]> record) {
+    if (record.headers().lastHeader(KEY_HEALTH_PROBE) == null) {
+      return false;
+    }
+    var origin = record.headers().lastHeader(KEY_ORIGIN);
+    if (origin != null && origin.value() != null && record.timestamp() >= 0) {
+      var node = new String(origin.value(), UTF_8);
+      var at = Instant.ofEpochMilli(record.timestamp());
+      if (!node.isBlank() && !at.isAfter(Instant.now().plusSeconds(10))) {
+        lastProbeByProducer.merge(node, at, (a, b) -> a.isAfter(b) ? a : b);
+      }
+    }
+    return true;
   }
 
   private boolean checkOrigin(ConsumerRecord<String, byte[]> kafkaRecord) {
@@ -262,6 +284,7 @@ public class KafkaNetworkAdapter implements NetworkAdapter {
     } finally {
       producer = null;
       consumer = null;
+      lastProbeByProducer.clear();
     }
   }
 }

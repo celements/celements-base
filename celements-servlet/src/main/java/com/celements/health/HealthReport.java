@@ -13,6 +13,8 @@ import com.celements.health.HealthCheck.Result;
 import com.celements.health.HealthCheck.Scope;
 import com.celements.health.HealthCheck.Status;
 
+import one.util.streamex.EntryStream;
+
 public record HealthReport(@NotNull Map<@NotNull String, @NotNull CheckSnapshot> checks) {
 
   public HealthReport {
@@ -20,7 +22,12 @@ public record HealthReport(@NotNull Map<@NotNull String, @NotNull CheckSnapshot>
   }
 
   public boolean ready() {
-    return !checks.isEmpty() && !anyCheckMatches(CheckSnapshot::blocksReadiness);
+    return ready(id -> true);
+  }
+
+  public boolean ready(@NotNull Predicate<String> keyFilter) {
+    var selected = EntryStream.of(checks).filterKeys(keyFilter).values().toList();
+    return !selected.isEmpty() && selected.stream().noneMatch(CheckSnapshot::blocksReadiness);
   }
 
   @NotNull
