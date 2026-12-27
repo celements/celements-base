@@ -7,7 +7,6 @@ import static com.google.common.base.Preconditions.*;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.time.Duration;
 import java.util.Arrays;
 import java.util.stream.Stream;
 
@@ -768,24 +767,20 @@ public class XWikiHibernateBaseStore implements Initializable {
     return this.sessionFactory.getSessionFactory();
   }
 
-  /**
-   * Executes a lightweight read in an independent session without requiring execution context.
-   * The positive query timeout uses JDBC's whole-second granularity, with a minimum of one second.
-   * Connection acquisition and socket waits retain the configured provider/driver timeouts.
-   */
-  public void checkConnection(@NotNull Duration queryTimeout) {
-    checkArgument(!queryTimeout.isNegative() && !queryTimeout.isZero(),
-        "Query timeout must be positive");
-    var timeoutSeconds = Math.toIntExact(Math.max(1, queryTimeout.toSeconds()));
+  /** Executes a lightweight read in an independent session without requiring execution context. */
+  public void checkConnection() {
     var factory = getSessionFactory();
     checkState(factory != null, "Database initialization pending");
     var session = factory.openSession();
     try {
-      var result = session.createSQLQuery("SELECT 1")
-          .setTimeout(timeoutSeconds)
-          .uniqueResult();
-      checkState((result instanceof Number number) && (number.intValue() == 1),
-          "Database check returned an unexpected result");
+      session.doWork(connection -> {
+        DBCPConnectionProvider.usePoolTimeout(connection);
+        try (var statement = connection.createStatement();
+            var result = statement.executeQuery("SELECT 1")) {
+          checkState(result.next() && result.getInt(1) == 1,
+              "Database check returned an unexpected result");
+        }
+      });
     } finally {
       closeSession(session);
     }

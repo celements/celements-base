@@ -342,6 +342,11 @@
 
     <!-- testing -->
     <dependency>
+      <groupId>mysql</groupId>
+      <artifactId>mysql-connector-java</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
       <groupId>com.celements</groupId>
       <artifactId>celements-base-tests</artifactId>
       <scope>test</scope>

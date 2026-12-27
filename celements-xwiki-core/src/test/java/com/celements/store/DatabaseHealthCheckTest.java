@@ -4,7 +4,6 @@ import static java.util.concurrent.TimeUnit.*;
 import static org.easymock.EasyMock.*;
 import static org.junit.Assert.*;
 
-import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 
@@ -40,7 +39,7 @@ public class DatabaseHealthCheckTest extends AbstractComponentTest {
 
   @Test
   public void test_check_successIsReady() throws Exception {
-    store.checkConnection(Duration.ofSeconds(1));
+    store.checkConnection();
 
     replayDefault();
     assertEquals("database", check.id());
@@ -55,7 +54,7 @@ public class DatabaseHealthCheckTest extends AbstractComponentTest {
 
   @Test
   public void test_check_failureIsDownWithoutLeakingDetails() throws Exception {
-    store.checkConnection(Duration.ofSeconds(1));
+    store.checkConnection();
     expectLastCall().andThrow(new HibernateException("jdbc:mysql://private-host secret"));
 
     replayDefault();
@@ -65,9 +64,9 @@ public class DatabaseHealthCheckTest extends AbstractComponentTest {
 
   @Test
   public void test_check_failedCheckCanBeRetried() throws Exception {
-    store.checkConnection(Duration.ofSeconds(1));
+    store.checkConnection();
     expectLastCall().andThrow(new HibernateException("Unavailable"));
-    store.checkConnection(Duration.ofSeconds(1));
+    store.checkConnection();
 
     replayDefault();
     assertEquals(Status.DOWN, result().status());
@@ -80,7 +79,7 @@ public class DatabaseHealthCheckTest extends AbstractComponentTest {
     var entered = new CountDownLatch(1);
     var release = new CountDownLatch(1);
     var requestThread = Thread.currentThread();
-    store.checkConnection(Duration.ofSeconds(1));
+    store.checkConnection();
     expectLastCall().andAnswer(() -> {
       assertNotSame(requestThread, Thread.currentThread());
       entered.countDown();
