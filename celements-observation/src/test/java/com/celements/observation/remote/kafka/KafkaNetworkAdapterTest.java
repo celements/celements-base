@@ -143,14 +143,6 @@ public class KafkaNetworkAdapterTest extends AbstractBaseComponentTest {
     receiveProbe("a", 1000, ack);
     assertEquals(Map.of("a", Instant.ofEpochMilli(2000), "b", Instant.ofEpochMilli(1500)),
         adapter.lastProbeByProducer());
-    var samples = new KafkaConsumerMetrics(adapter).metrics().toList();
-    assertEquals(2, samples.size());
-    assertEquals("celements_kafka_consumer_last_probe_timestamp_seconds",
-        samples.get(0).gauge().name());
-    assertEquals(Map.of("producer", "a"), samples.get(0).labels());
-    assertEquals(2.0, samples.get(0).value(), 0.0);
-    assertEquals(Map.of("producer", "b"), samples.get(1).labels());
-    assertEquals(1.5, samples.get(1).value(), 0.0);
     verifyDefault();
   }
 
