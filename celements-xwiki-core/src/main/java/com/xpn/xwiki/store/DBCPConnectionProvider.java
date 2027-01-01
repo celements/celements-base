@@ -26,15 +26,19 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.Iterator;
 import java.util.Properties;
+import java.util.StringJoiner;
 
 import org.apache.commons.dbcp.BasicDataSource;
 import org.apache.commons.dbcp.BasicDataSourceFactory;
+import org.apache.commons.dbcp.DelegatingConnection;
+import org.apache.commons.dbcp.PoolableConnection;
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
 import org.hibernate.HibernateException;
 import org.hibernate.cfg.Environment;
 import org.hibernate.connection.ConnectionProvider;
 import org.hibernate.connection.ConnectionProviderFactory;
+import org.xwiki.configuration.SystemEnvUtils;
 
 /**
  * <p>
@@ -93,6 +97,19 @@ public class DBCPConnectionProvider implements ConnectionProvider {
 
   private static final String PREFIX = "hibernate.dbcp.";
 
+  // Milliseconds. Bound setup, pool housekeeping and probes independently of long application reads.
+  private static final int CONNECT_TIMEOUT = timeout("CELEMENTS_JDBC_CONNECT_TIMEOUT_MS", 2000, 1);
+  private static final int POOL_TIMEOUT = timeout("CELEMENTS_JDBC_POOL_TIMEOUT_MS", 5000, 1);
+  private static final int APPLICATION_TIMEOUT = timeout("CELEMENTS_JDBC_APPLICATION_TIMEOUT_MS", 0, 0);
+
+  private static int timeout(String key, int fallback, int minimum) {
+    int value = SystemEnvUtils.getEnv(key).map(Integer::parseInt).orElse(fallback);
+    if (value < minimum) {
+      throw new IllegalArgumentException(key + " must be at least " + minimum);
+    }
+    return value;
+  }
+
   private BasicDataSource ds;
 
   // Old Environment property for backward-compatibility (property removed in Hibernate3)
@@ -150,19 +167,11 @@ public class DBCPConnectionProvider implements ConnectionProvider {
 
       // Copy all "driver" properties into "connectionProperties"
       Properties driverProps = ConnectionProviderFactory.getConnectionProperties(props);
-      if (driverProps.size() > 0) {
-        StringBuffer connectionProperties = new StringBuffer();
-        for (Iterator iter = driverProps.keySet().iterator(); iter.hasNext();) {
-          String key = (String) iter.next();
-          String value = driverProps.getProperty(key);
-          connectionProperties.append(key).append('=').append(value);
-          if (iter.hasNext()) {
-            connectionProperties.append(';');
-          }
-        }
-        dbcpProperties.put("connectionProperties", connectionProperties.toString());
-      }
-
+      driverProps.putIfAbsent("connectTimeout", Integer.toString(CONNECT_TIMEOUT));
+      driverProps.putIfAbsent("socketTimeout", Integer.toString(POOL_TIMEOUT));
+      var connectionProperties = new StringJoiner(";");
+      driverProps.forEach((key, value) -> connectionProperties.add(key + "=" + value));
+      dbcpProperties.put("connectionProperties", connectionProperties.toString());
       // Copy all DBCP properties removing the prefix
       for (Iterator iter = props.keySet().iterator(); iter.hasNext();) {
         String key = String.valueOf(iter.next());
@@ -172,13 +181,12 @@ public class DBCPConnectionProvider implements ConnectionProvider {
           dbcpProperties.put(property, value);
         }
       }
-
+      dbcpProperties.putIfAbsent("maxWait", "30000");
       // Backward-compatibility
       if (props.getProperty(DBCP_PS_MAXACTIVE) != null) {
         dbcpProperties.put("poolPreparedStatements", String.valueOf(Boolean.TRUE));
         dbcpProperties.put("maxOpenPreparedStatements", props.getProperty(DBCP_PS_MAXACTIVE));
       }
-
       // Some debug info
       if (log.isDebugEnabled()) {
         log.debug("Creating a DBCP BasicDataSource with the following DBCP factory properties:");
@@ -186,18 +194,10 @@ public class DBCPConnectionProvider implements ConnectionProvider {
         dbcpProperties.list(new PrintWriter(sw, true));
         log.debug(sw.toString());
       }
-
       // Let the factory create the pool
       ds = (BasicDataSource) BasicDataSourceFactory.createDataSource(dbcpProperties);
-
-      // The BasicDataSource has lazy initialization
-      // borrowing a connection will start the DataSource
-      // and make sure it is configured correctly.
-      Connection conn = ds.getConnection();
-      conn.close();
-
-      // Log pool statistics before continuing.
-      logStatistics();
+      // Exercise both timeout transitions when starting the lazy datasource.
+      closeConnection(getConnection());
     } catch (Exception e) {
       String message = "Could not create a DBCP pool. "
           + "There is an error in the hibernate configuration file, please review it.";
@@ -217,21 +217,53 @@ public class DBCPConnectionProvider implements ConnectionProvider {
 
   @Override
   public Connection getConnection() throws SQLException {
-    Connection conn = null;
+    Connection conn = ds.getConnection();
     try {
-      conn = ds.getConnection();
+      setNetworkTimeout(conn, APPLICATION_TIMEOUT);
+      return conn;
+    } catch (SQLException | RuntimeException failure) {
+      closeAfterFailure(conn, failure);
+      throw failure;
     } finally {
       logStatistics();
     }
-    return conn;
   }
 
   @Override
   public void closeConnection(Connection conn) throws SQLException {
-    try {
-      conn.close();
+    try (conn) {
+      // DBCP may roll back and reset autocommit while returning the connection.
+      if (!conn.isClosed()) {
+        usePoolTimeout(conn);
+      }
     } finally {
       logStatistics();
+    }
+  }
+
+  static void usePoolTimeout(Connection conn) throws SQLException {
+    setNetworkTimeout(conn, POOL_TIMEOUT);
+  }
+
+  static void setNetworkTimeout(Connection conn, int millis) throws SQLException {
+    // DBCP 1.4 predates JDBC 4.1. Bypass both the pool and statement-cache wrappers.
+    Connection physical = conn instanceof DelegatingConnection
+        ? conn.unwrap(PoolableConnection.class).getInnermostDelegate()
+        : conn;
+    try {
+      physical.setNetworkTimeout(Runnable::run, millis);
+    } catch (SQLException | RuntimeException failure) {
+      // DBCP invalidates a closed physical connection instead of lending it again.
+      closeAfterFailure(physical, failure);
+      throw failure;
+    }
+  }
+
+  private static void closeAfterFailure(Connection conn, Exception failure) {
+    try {
+      conn.close();
+    } catch (SQLException closeFailure) {
+      failure.addSuppressed(closeFailure);
     }
   }
 

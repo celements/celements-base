@@ -22,13 +22,16 @@ package com.xpn.xwiki.store;
 import static org.easymock.EasyMock.*;
 import static org.junit.Assert.*;
 
+import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.time.Duration;
+import java.sql.Statement;
+import java.util.concurrent.Executor;
 
 import org.hibernate.HibernateException;
-import org.hibernate.SQLQuery;
 import org.hibernate.SessionFactory;
 import org.hibernate.Transaction;
+import org.hibernate.jdbc.Work;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
@@ -135,44 +138,49 @@ public class XWikiHibernateStoreTest extends AbstractComponentTest {
   }
 
   @Test
-  public void test_checkConnection_usesIndependentSessionAndTimeout() {
+  public void test_checkConnection_usesIndependentSessionAndNetworkTimeout() throws Exception {
     var session = expectConnectionCheckSession();
-    var query = createDefaultMock(SQLQuery.class);
-    expect(session.createSQLQuery("SELECT 1")).andReturn(query);
-    expect(query.setTimeout(1)).andReturn(query);
-    expect(query.uniqueResult()).andReturn(1);
+    var connection = createDefaultMock(Connection.class);
+    var statement = createDefaultMock(Statement.class);
+    var result = createDefaultMock(ResultSet.class);
+    session.doWork(anyObject(Work.class));
+    expectLastCall().andAnswer(() -> {
+      ((Work) getCurrentArguments()[0]).execute(connection);
+      return null;
+    });
+    connection.setNetworkTimeout(anyObject(Executor.class), gt(0));
+    expect(connection.createStatement()).andReturn(statement);
+    expect(statement.executeQuery("SELECT 1")).andReturn(result);
+    expect(result.next()).andReturn(true);
+    expect(result.getInt(1)).andReturn(1);
+    result.close();
+    statement.close();
     expect(session.close()).andReturn(null);
 
     replayDefault();
-    store.checkConnection(Duration.ofSeconds(1));
+    store.checkConnection();
     verifyDefault();
   }
 
   @Test
   public void test_checkConnection_queryFailureClosesSession() {
     var session = expectConnectionCheckSession();
-    var query = createDefaultMock(SQLQuery.class);
     var failure = new HibernateException("Query timed out");
-    expect(session.createSQLQuery("SELECT 1")).andReturn(query);
-    expect(query.setTimeout(1)).andReturn(query);
-    expect(query.uniqueResult()).andThrow(failure);
+    session.doWork(anyObject(Work.class));
+    expectLastCall().andThrow(failure);
     expect(session.close()).andReturn(null);
 
     replayDefault();
-    assertSame(failure, assertThrows(HibernateException.class,
-        () -> store.checkConnection(Duration.ofSeconds(1))));
+    assertSame(failure, assertThrows(HibernateException.class, store::checkConnection));
     verifyDefault();
   }
 
   @Test
-  public void test_checkConnection_rejectsInvalidTimeoutAndUninitializedFactory() {
+  public void test_checkConnection_rejectsUninitializedFactory() {
     store.setSessionFactory(null);
 
     replayDefault();
-    assertThrows(IllegalArgumentException.class, () -> store.checkConnection(Duration.ZERO));
-    assertThrows(IllegalArgumentException.class,
-        () -> store.checkConnection(Duration.ofSeconds(-1)));
-    assertThrows(IllegalStateException.class, () -> store.checkConnection(Duration.ofSeconds(1)));
+    assertThrows(IllegalStateException.class, store::checkConnection);
     verifyDefault();
   }
 

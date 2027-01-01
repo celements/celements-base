@@ -1,6 +1,5 @@
 package com.celements.store;
 
-import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
@@ -14,14 +13,9 @@ import com.celements.health.AsyncHealthCheck;
 import com.xpn.xwiki.store.XWikiHibernateBaseStore;
 import com.xpn.xwiki.store.XWikiStoreInterface;
 
-/**
- * Reads through the Hibernate store without tenant context. Connection acquisition and socket
- * waits retain the provider/driver's configured timeouts.
- */
+/** Reads through the application pool without tenant context. The store owns JDBC timeouts. */
 @Component
 public class DatabaseHealthCheck extends AsyncHealthCheck {
-
-  private static final Duration QUERY_TIMEOUT = Duration.ofSeconds(1);
 
   private final XWikiHibernateBaseStore store;
 
@@ -51,7 +45,7 @@ public class DatabaseHealthCheck extends AsyncHealthCheck {
   @NotNull
   private Result checkDatabase() {
     try {
-      store.checkConnection(QUERY_TIMEOUT);
+      store.checkConnection();
       return new Result(Status.UP, "Database check succeeded");
     } catch (RuntimeException failure) {
       return new Result(Status.DOWN, "Database check failed: " + failure.getClass().getSimpleName());
