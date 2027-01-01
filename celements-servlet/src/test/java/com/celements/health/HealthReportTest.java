@@ -39,6 +39,17 @@ public class HealthReportTest {
   }
 
   @Test
+  public void test_ready_filterById() {
+    var report = new HealthReport(Map.of(
+        "first", snapshot(Status.UP, Scope.READINESS),
+        "second", snapshot(Status.DOWN, Scope.READINESS)));
+    assertTrue(report.ready("first"::equals));
+    assertFalse(report.ready("second"::equals));
+    assertFalse(report.ready("missing"::equals));
+    assertFalse(report.ready());
+  }
+
+  @Test
   public void test_ready_monitoringFailureDoesNotBlockRouting() {
     HealthReport report = new HealthReport(Map.of(
         "local", snapshot(Status.UP, Scope.READINESS),

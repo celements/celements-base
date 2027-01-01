@@ -91,6 +91,8 @@ public class KafkaProducerHealthCheckTest extends AbstractBaseComponentTest {
     assertEquals("observation", record.getValue().key());
     assertArrayEquals(new byte[0], record.getValue().value());
     assertNotNull(record.getValue().headers().lastHeader("health-probe"));
+    assertArrayEquals("node-a".getBytes(java.nio.charset.StandardCharsets.UTF_8),
+        record.getValue().headers().lastHeader("origin").value());
 
     var timedOutRequest = pending.copy().orTimeout(1, MILLISECONDS);
     var timeout = assertThrows(ExecutionException.class, () -> timedOutRequest.get(2, SECONDS));
@@ -190,6 +192,7 @@ public class KafkaProducerHealthCheckTest extends AbstractBaseComponentTest {
 
   @SuppressWarnings("unchecked")
   private KafkaTemplate<String, byte[]> registerProducer() {
+    expect(getMock(KafkaConfig.class).getClientId()).andStubReturn("node-a");
     expect(getMock(KafkaConfig.class).getTopic()).andStubReturn("test-topic");
     var producer = createDefaultMock(KafkaTemplate.class);
     ReflectionTestUtils.setField(adapter, "producer", producer);

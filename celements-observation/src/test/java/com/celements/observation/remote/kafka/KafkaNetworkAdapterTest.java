@@ -5,6 +5,7 @@ import static org.easymock.EasyMock.*;
 import static org.junit.Assert.*;
 import static org.springframework.util.SerializationUtils.*;
 
+import java.time.Instant;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
@@ -19,6 +20,8 @@ import org.apache.kafka.clients.consumer.MockConsumer;
 import org.apache.kafka.clients.consumer.OffsetResetStrategy;
 import org.apache.kafka.clients.producer.MockProducer;
 import org.apache.kafka.clients.producer.Producer;
+import org.apache.kafka.common.header.internals.RecordHeaders;
+import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.easymock.Capture;
@@ -110,8 +113,10 @@ public class KafkaNetworkAdapterTest extends AbstractBaseComponentTest {
   @Test
   @SuppressWarnings("unchecked")
   public void test_receive_acknowledgesCheckWithoutDecryptingOrPublishingEvent() {
-    var record = new ConsumerRecord<String, byte[]>("test-topic", 0, 0L,
-        "observation", new byte[0]);
+    var probeAt = Instant.ofEpochMilli(System.currentTimeMillis());
+    var record = new ConsumerRecord<>("test-topic", 0, 0L, probeAt.toEpochMilli(),
+        TimestampType.CREATE_TIME, 11, 0, "observation", new byte[0], new RecordHeaders(),
+        Optional.empty());
     record.headers().add("health-probe", new byte[] { 1 });
     var acknowledgement = createDefaultMock(Acknowledgment.class);
     var listener = createDefaultMock(java.util.function.Consumer.class);
@@ -123,6 +128,21 @@ public class KafkaNetworkAdapterTest extends AbstractBaseComponentTest {
     replayDefault();
     ReflectionTestUtils.invokeMethod(adapter, "receive", record, acknowledgement,
         (java.util.function.Consumer<RemoteEventData>) listener);
+    assertTrue(adapter.lastProbeByProducer().isEmpty());
+    verifyDefault();
+  }
+
+  @Test
+  public void test_receive_latestProbePerProducer() {
+    var ack = createDefaultMock(Acknowledgment.class);
+    ack.acknowledge();
+    expectLastCall().times(3);
+    replayDefault();
+    receiveProbe("a", 2000, ack);
+    receiveProbe("b", 1500, ack);
+    receiveProbe("a", 1000, ack);
+    assertEquals(Map.of("a", Instant.ofEpochMilli(2000), "b", Instant.ofEpochMilli(1500)),
+        adapter.lastProbeByProducer());
     verifyDefault();
   }
 
@@ -226,5 +246,13 @@ public class KafkaNetworkAdapterTest extends AbstractBaseComponentTest {
     expect(getMock(KafkaConfig.class).getTopic()).andStubReturn("observation.remote.test");
     expect(getMock(KafkaConfig.class).getClientId()).andStubReturn("testNode");
     return producer;
+  }
+  private void receiveProbe(String node, long timestamp, Acknowledgment ack) {
+    var record = new ConsumerRecord<>("test-topic", 0, 0L, timestamp, TimestampType.CREATE_TIME,
+        11, 0, "observation", new byte[0], new RecordHeaders(), Optional.empty());
+    record.headers().add("health-probe", new byte[] { 1 });
+    record.headers().add("origin", node.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    ReflectionTestUtils.invokeMethod(adapter, "receive", record, ack,
+        (java.util.function.Consumer<RemoteEventData>) event -> fail());
   }
 }
